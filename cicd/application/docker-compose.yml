@@ -1,0 +1,89 @@
+services:
+  jenkins-docker:
+    image: docker:dind
+    container_name: jenkins-docker
+    volumes:
+      - jenkins-data:/var/jenkins_home
+      - jenkins-docker-certs:/certs/client
+    networks:
+      jenkins:
+        aliases:
+          - docker
+    environment:
+      - DOCKER_TLS_CERTDIR=/certs
+    ports:
+      - '2376:2376'
+    privileged: true
+
+  jenkins-blueocean:
+    build: ./jenkins
+    container_name: jenkins-blueocean
+    restart: on-failure
+    volumes:
+      - jenkins-data:/var/jenkins_home
+      - jenkins-docker-certs:/certs/client:ro
+    networks:
+      - jenkins
+    environment:
+      - JENKINS_OPTS=--httpPort=8080
+      - DOCKER_HOST=tcp://docker:2376
+      - DOCKER_CERT_PATH=/certs/client
+      - DOCKER_TLS_VERIFY=1
+    depends_on:
+      - jenkins-docker
+    ports:
+      - '8080:8080'
+      - '50000:50000'
+
+  nginx:
+    image: 'nginx:1.23.3-alpine'
+    container_name: nginx
+    restart: unless-stopped
+    volumes:
+      - './cicd/application/nginx:/etc/nginx/conf.d'
+      - './cicd/application/certbot/conf:/etc/letsencrypt:ro'
+      - './cicd/application/certbot/www:/var/www/certbot:ro'
+    ports:
+      - '80:80'
+      - '443:443'
+    depends_on:
+      - jenkins-blueocean
+    networks:
+      - jenkins
+    environment:
+      - DOMAIN_NAME=${DOMAIN_NAME:-localhost}
+
+  certbot:
+    image: 'certbot/certbot:latest'
+    volumes:
+      - './cicd/application/certbot/conf:/etc/letsencrypt'
+      - './cicd/application/certbot/www:/var/www/certbot'
+    depends_on:
+      - nginx
+    networks:
+      - jenkins
+    restart: "no"
+    command: >
+      sh -c "
+      if [ ! -f /etc/letsencrypt/live/${DOMAIN_NAME:-localhost}/fullchain.pem ]; then
+        certbot certonly --webroot 
+        --webroot-path=/var/www/certbot 
+        --email ${CERTBOT_EMAIL:-admin@example.com} 
+        --agree-tos 
+        --no-eff-email 
+        --non-interactive
+        -d ${DOMAIN_NAME:-localhost}
+      else
+        echo 'Certificate already exists, skipping certificate generation'
+      fi
+      "
+
+networks:
+  jenkins:
+    driver: bridge
+
+volumes:
+  jenkins-data:
+    driver: local
+  jenkins-docker-certs:
+    driver: local
